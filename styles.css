@@ -273,6 +273,7 @@ button:disabled {
 .preview-card .table-wrap {
   flex: 1;
   min-height: 0;
+  margin-top: 18px;
 }
 
 table {
