@@ -1,0 +1,34 @@
+{
+  "name": "mijnscouting-incassotool",
+  "version": "1.0.0",
+  "description": "Statische browser-app om een Excel-export met incassoregels om te zetten naar een SEPA `pain.008.001.08` XML-bestand, met optie voor het oude `pain.008.001.02` formaat.",
+  "main": "app.js",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "npm audit && npm test &&  node build.js",
+    "watch": "node build.js && esbuild app.js --bundle --outdir=dist --watch --serve --servedir=dist",
+    "test-watch": "node  --watch --test *.test.js",
+    "test": "tsc && node --experimental-test-coverage --test-coverage-exclude=*.test.js --test-coverage-exclude=**/watchdog.js  --test *.test.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nickklein95/mijnscouting-incassotool.git"
+  },
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/nickklein95/mijnscouting-incassotool/issues"
+  },
+  "homepage": "https://github.com/nickklein95/mijnscouting-incassotool#readme",
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "esbuild": "^0.28.2",
+    "read-excel-file": "^9.3.20"
+  },
+  "engines": {
+    "npm": ">=10.0.0",
+    "node": ">=22.0.0"
+  }
+}

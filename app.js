@@ -1,4 +1,9 @@
-const BANK_TO_BIC = (typeof BIC_LIST !== "undefined" && BIC_LIST) || {};
+// @ts-nocheck
+import { readSheet } from 'read-excel-file/browser'
+import { getNormalisedRows } from './Data.Functions.js'
+import { formatIsoDate, requireMaxLength } from './String.Functions.js';
+import { FIELD_LIMITS } from './Constants.js';
+
 const DEFAULT_PAIN_FORMAT = "pain.008.001.08";
 const MIN_COLLECTION_DATE_OFFSET_DAYS = 14;
 const COLLECTION_DATE_WARNING =
@@ -17,40 +22,6 @@ const PAIN_FORMATS = {
     bicTag: "BIC",
   },
 };
-
-const REQUIRED_FIELDS = {
-  creditorIban: "IBAN Scouting Groep",
-  creditorBic: "BIC Scouting Groep",
-  creditorName: "Houdernaam Scouting Groep",
-  debtorIban: "IBAN Debiteur",
-  debtorBic: "BIC Debiteur",
-  debtorName: "Naam debiteur",
-  amount: "Openstaand bedrag",
-  description: "Beschrijving bankafschrift",
-  mandateId: "Mandaat Id",
-  mandateDate: "Datum mandaat getekend",
-  sequenceType: "Type reeks",
-  dueDate: "Vervaldatum",
-  invoiceNumber: "Factuurnummer",
-  paymentMethod: "Betaal methode",
-  status: "Status",
-  creditorSchemeId: "IncassantenId",
-};
-
-const FIELD_LIMITS = {
-  messageId: 35,
-  paymentInfoId: 35,
-  name: 70,
-  endToEndId: 35,
-  mandateId: 35,
-  remittance: 140,
-  iban: 34,
-  bic: 11,
-  creditorSchemeId: 35,
-};
-
-const DISALLOWED_NAME_CHARS = /[^A-Za-z0-9/\-?:().,'+ ]/g;
-const COMBINING_MARKS = /[\u0300-\u036f]/g;
 
 const els = {
   inputCard: document.getElementById("inputCard"),
@@ -182,20 +153,16 @@ function handleCollectionDateChange() {
   updateExportReadiness();
 }
 
+/**
+ * Laat de rijen uit het Excel-bestand zien
+ * @param {unknown[][]} rows  The rows extracted from the Excel sheet.
+ */
 function hydrateFromRows(rows) {
   if (!rows.length) {
     throw new Error("Het werkboek bevat geen gegevensregels.");
   }
 
-  validateHeaders(rows[0]);
-  const candidateRows = rows
-    .map((row, index) => ({ row, rowNumber: index + 2 }))
-    .filter(({ row }) => shouldParseRow(row));
-
-  state.rows = candidateRows.map(({ row }) => row);
-  const normalisedRows = candidateRows.map(({ row, rowNumber }) =>
-    normaliseRow(row, rowNumber),
-  );
+  const normalisedRows = getNormalisedRows(rows);
   const invalidRows = normalisedRows.filter((tx) => tx.error);
   if (invalidRows.length) {
     throw new Error(
@@ -252,182 +219,8 @@ function resetDownload() {
   els.downloadBtn.disabled = true;
 }
 
-function validateHeaders(row) {
-  const missing = Object.values(REQUIRED_FIELDS).filter(
-    (header) => !(header in row),
-  );
-  if (missing.length) {
-    throw new Error(`Ontbrekende verwachte kolom(men): ${missing.join(", ")}`);
-  }
-}
 
-function normaliseRow(row, rowNumber) {
-  try {
-    const paymentMethod = String(row[REQUIRED_FIELDS.paymentMethod] || "")
-      .trim()
-      .toLowerCase();
-    if (!paymentMethod) {
-      throw new Error(`"${REQUIRED_FIELDS.paymentMethod}" ontbreekt`);
-    }
-    if (paymentMethod !== "incasso") {
-      return {
-        include: false,
-        rowNumber,
-      };
-    }
 
-    const amount = parseEuroAmount(
-      row[REQUIRED_FIELDS.amount],
-      REQUIRED_FIELDS.amount,
-    );
-    const debtorIban = requireMaxLength(
-      cleanIban(row[REQUIRED_FIELDS.debtorIban]),
-      REQUIRED_FIELDS.debtorIban,
-      FIELD_LIMITS.iban,
-    );
-    const debtorName = requireMaxLength(
-      cleanName(row[REQUIRED_FIELDS.debtorName]),
-      REQUIRED_FIELDS.debtorName,
-      FIELD_LIMITS.name,
-    );
-    const mandateId = normaliseMandateId(
-      row[REQUIRED_FIELDS.mandateId],
-      REQUIRED_FIELDS.mandateId,
-    );
-    const invoiceNumber = requireMaxLength(
-      cleanText(row[REQUIRED_FIELDS.invoiceNumber]),
-      REQUIRED_FIELDS.invoiceNumber,
-      FIELD_LIMITS.endToEndId,
-    );
-    const dueDate = parseFlexibleDate(
-      row[REQUIRED_FIELDS.dueDate],
-      REQUIRED_FIELDS.dueDate,
-    );
-
-    if (!debtorIban) {
-      throw new Error(`"${REQUIRED_FIELDS.debtorIban}" ontbreekt`);
-    }
-    if (!debtorName) {
-      throw new Error(`"${REQUIRED_FIELDS.debtorName}" ontbreekt`);
-    }
-    if (!mandateId) {
-      throw new Error(`"${REQUIRED_FIELDS.mandateId}" ontbreekt`);
-    }
-    if (!invoiceNumber) {
-      throw new Error(`"${REQUIRED_FIELDS.invoiceNumber}" ontbreekt`);
-    }
-    if (amount <= 0) {
-      throw new Error(`"${REQUIRED_FIELDS.amount}" moet groter zijn dan 0`);
-    }
-
-    const debtorBicValue = cleanText(
-      row[REQUIRED_FIELDS.debtorBic],
-    ).toUpperCase();
-    const derivedBic = deriveBicFromIban(debtorIban);
-
-    let debtorBic = "";
-    let debtorBicSource = "missing";
-    if (debtorBicValue && debtorBicValue !== "NONE") {
-      debtorBic = requireBicLength(debtorBicValue, REQUIRED_FIELDS.debtorBic);
-      requireBicMatchesIban(
-        debtorBic,
-        derivedBic,
-        debtorIban,
-        REQUIRED_FIELDS.debtorBic,
-      );
-      debtorBicSource = "sheet";
-    } else if (derivedBic) {
-      debtorBic = requireBicLength(
-        derivedBic,
-        `${REQUIRED_FIELDS.debtorBic} (afgeleid)`,
-      );
-      debtorBicSource = "iban";
-    } else {
-      debtorBic = "NOTPROVIDED";
-      debtorBicSource = "fallback";
-    }
-
-    return {
-      include: true,
-      rowNumber,
-      creditorIban: requireMaxLength(
-        cleanIban(
-          requireText(
-            row[REQUIRED_FIELDS.creditorIban],
-            REQUIRED_FIELDS.creditorIban,
-          ),
-        ),
-        REQUIRED_FIELDS.creditorIban,
-        FIELD_LIMITS.iban,
-      ),
-      creditorBic: normaliseCreditorBic(row),
-      creditorName: requireMaxLength(
-        requireName(
-          row[REQUIRED_FIELDS.creditorName],
-          REQUIRED_FIELDS.creditorName,
-        ),
-        REQUIRED_FIELDS.creditorName,
-        FIELD_LIMITS.name,
-      ),
-      creditorSchemeId: requireMaxLength(
-        requireText(
-          row[REQUIRED_FIELDS.creditorSchemeId],
-          REQUIRED_FIELDS.creditorSchemeId,
-        ).toUpperCase(),
-        REQUIRED_FIELDS.creditorSchemeId,
-        FIELD_LIMITS.creditorSchemeId,
-      ),
-      debtorIban,
-      debtorBic,
-      debtorBicSource,
-      debtorName,
-      amount,
-      description: enforceMaxLength(
-        cleanText(row[REQUIRED_FIELDS.description]),
-        REQUIRED_FIELDS.description,
-        FIELD_LIMITS.remittance,
-      ),
-      mandateId,
-      mandateDate: parseFlexibleDate(
-        row[REQUIRED_FIELDS.mandateDate],
-        REQUIRED_FIELDS.mandateDate,
-      ),
-      dueDate,
-      invoiceNumber,
-    };
-  } catch (error) {
-    return {
-      include: false,
-      rowNumber,
-      error: error.message || "Ongeldige gegevens",
-    };
-  }
-}
-
-function shouldParseRow(row) {
-  const paymentMethod = cleanText(
-    row[REQUIRED_FIELDS.paymentMethod],
-  ).toLowerCase();
-  const debtorName = cleanText(row[REQUIRED_FIELDS.debtorName]);
-  const debtorIban = cleanIban(row[REQUIRED_FIELDS.debtorIban]);
-  const mandateId = cleanText(row[REQUIRED_FIELDS.mandateId]);
-  const invoiceNumber = cleanText(row[REQUIRED_FIELDS.invoiceNumber]);
-  const amountRaw = cleanText(row[REQUIRED_FIELDS.amount]);
-
-  if (paymentMethod === "incasso") {
-    return true;
-  }
-
-  const signals = [
-    debtorName,
-    debtorIban,
-    mandateId,
-    invoiceNumber,
-    amountRaw,
-  ].filter(Boolean).length;
-
-  return signals >= 3;
-}
 
 function renderPreview() {
   els.txCount.textContent = String(state.transactions.length);
@@ -545,125 +338,10 @@ function buildFinancialInstitutionIdXml(bic, painFormat, indentation) {
   return `${indent}<${painFormat.bicTag}>${xml(bic)}</${painFormat.bicTag}>`;
 }
 
-function deriveBicFromIban(iban) {
-  const clean = cleanIban(iban);
-  if (!clean || clean.length < 8 || !clean.startsWith("NL")) {
-    return "";
-  }
-  const bankCode = getIbanBankCode(clean);
-  return BANK_TO_BIC[bankCode] || "";
-}
 
-function normaliseCreditorBic(row) {
-  const creditorIban = cleanIban(row[REQUIRED_FIELDS.creditorIban]);
-  const creditorBicValue = cleanText(
-    row[REQUIRED_FIELDS.creditorBic],
-  ).toUpperCase();
-  const derivedBic = deriveBicFromIban(creditorIban);
-  if (creditorBicValue) {
-    const creditorBic = requireBicLength(
-      creditorBicValue,
-      REQUIRED_FIELDS.creditorBic,
-    );
-    requireBicMatchesIban(
-      creditorBic,
-      derivedBic,
-      creditorIban,
-      REQUIRED_FIELDS.creditorBic,
-    );
-    return creditorBic;
-  }
 
-  return derivedBic
-    ? requireBicLength(derivedBic, `${REQUIRED_FIELDS.creditorBic} (afgeleid)`)
-    : "";
-}
 
-function requireBicMatchesIban(bic, expectedBic, iban, label) {
-  if (!expectedBic || bic === "NOTPROVIDED") {
-    return;
-  }
 
-  if (getBicInstitutionCode(bic) === getBicInstitutionCode(expectedBic)) {
-    return;
-  }
-
-  const bankCode = getIbanBankCode(iban);
-  throw new Error(
-    `"${label}" (${bic}) komt niet overeen met ${expectedBic}, afgeleid uit bankcode ${bankCode} in IBAN ${iban}`,
-  );
-}
-
-function getBicInstitutionCode(bic) {
-  return String(bic || "").toUpperCase().slice(0, 8);
-}
-
-function getIbanBankCode(iban) {
-  return cleanIban(iban).slice(4, 8).toUpperCase();
-}
-
-function normaliseMandateId(value, label) {
-  const text = requireText(value, label)
-    .replace(/_/g, "-")
-    .replace(/\s+/g, " ")
-    .trim();
-  return text.slice(0, FIELD_LIMITS.mandateId);
-}
-
-function parseEuroAmount(value, label = "Bedrag") {
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? value : 0;
-  }
-  const text = String(value || "").trim();
-  if (!text) {
-    throw new Error(`"${label}" ontbreekt`);
-  }
-  const stripped = text
-    .replace(/\s+/g, "")
-    .replace(/^EUR/i, "")
-    .replace(/[^\d,.-]/g, "");
-  const hasComma = stripped.includes(",");
-  const hasDot = stripped.includes(".");
-  let normalised = stripped;
-
-  if (hasComma && hasDot) {
-    if (stripped.lastIndexOf(",") > stripped.lastIndexOf(".")) {
-      normalised = stripped.replace(/\./g, "").replace(",", ".");
-    } else {
-      normalised = stripped.replace(/,/g, "");
-    }
-  } else if (hasComma) {
-    normalised = stripped.replace(",", ".");
-  }
-
-  const amount = Number(normalised);
-  if (!Number.isFinite(amount)) {
-    throw new Error(`Ongeldige waarde voor "${label}": ${text}`);
-  }
-  return Math.round(amount * 100) / 100;
-}
-
-function parseFlexibleDate(value, label = "Datum") {
-  if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    return formatIsoDate(value);
-  }
-  const raw = String(value || "").trim();
-  if (!raw) {
-    throw new Error(`"${label}" ontbreekt`);
-  }
-  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
-    return raw;
-  }
-  const ddmmyyyy = raw.match(/^(\d{2})-(\d{2})-(\d{4})$/);
-  if (ddmmyyyy) {
-    return `${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}`;
-  }
-  const parsed = new Date(raw);
-  if (!Number.isNaN(parsed.getTime())) {
-    return formatIsoDate(parsed);
-  }
-  throw new Error(`Ongeldige waarde voor "${label}": ${raw}`);
-}
 
 function validateDateInput(value, label) {
   if (!parseDateInput(value)) {
@@ -738,13 +416,7 @@ function startOfLocalDay(date) {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate());
 }
 
-function formatIsoDate(date) {
-  return [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, "0"),
-    String(date.getDate()).padStart(2, "0"),
-  ].join("-");
-}
+
 
 function formatIsoDateTime(date) {
   return `${formatIsoDate(date)}T${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}:${String(date.getSeconds()).padStart(2, "0")}`;
@@ -764,68 +436,6 @@ function formatAmount(value) {
 
 function sumAmounts(transactions) {
   return transactions.reduce((sum, tx) => sum + tx.amount, 0);
-}
-
-function cleanText(value) {
-  return String(value == null ? "" : value)
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function cleanName(value) {
-  return cleanText(value)
-    .normalize("NFD")
-    .replace(COMBINING_MARKS, "")
-    .replace(DISALLOWED_NAME_CHARS, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function cleanIban(value) {
-  return cleanText(value).replace(/\s+/g, "").toUpperCase();
-}
-
-function requireText(value, label) {
-  const text = cleanText(value);
-  if (!text) {
-    throw new Error(`"${label}" ontbreekt`);
-  }
-  return text;
-}
-
-function requireName(value, label) {
-  const text = cleanName(value);
-  if (!text) {
-    throw new Error(`"${label}" ontbreekt`);
-  }
-  return text;
-}
-
-function requireMaxLength(value, label, maxLength) {
-  const text = String(value == null ? "" : value);
-  if (!text) {
-    throw new Error(`"${label}" ontbreekt`);
-  }
-  if (text.length > maxLength) {
-    throw new Error(`"${label}" is langer dan ${maxLength} tekens`);
-  }
-  return text;
-}
-
-function enforceMaxLength(value, label, maxLength) {
-  const text = String(value == null ? "" : value);
-  if (text && text.length > maxLength) {
-    throw new Error(`"${label}" is langer dan ${maxLength} tekens`);
-  }
-  return text;
-}
-
-function requireBicLength(value, label) {
-  const bic = requireMaxLength(value, label, FIELD_LIMITS.bic);
-  if (bic !== "NOTPROVIDED" && bic.length !== 8 && bic.length !== 11) {
-    throw new Error(`"${label}" moet 8 of 11 tekens bevatten`);
-  }
-  return bic;
 }
 
 function formatCompactMessageId(date) {
@@ -915,21 +525,16 @@ function setSelectedFileName(name) {
   els.selectedFileName.textContent = name;
 }
 
+/**
+ * handle the selected file and process its contents
+ * @param {File} file The selected file to be processed.
+ */
 async function handleSelectedFile(file) {
   resetDownload();
   setSelectedFileName(file.name);
 
   try {
-    const arrayBuffer = await file.arrayBuffer();
-    const workbook = XLSX.read(arrayBuffer, { type: "array", cellDates: true });
-    const firstSheetName = workbook.SheetNames[0];
-    const worksheet = workbook.Sheets[firstSheetName];
-    const rows = XLSX.utils.sheet_to_json(worksheet, {
-      defval: "",
-      raw: false,
-      dateNF: "dd-mm-yyyy",
-    });
-
+    const rows = await readSheet(file, { dateFormat: 'dd-mm-yyyy' })
     hydrateFromRows(rows);
   } catch (error) {
     resetState();
